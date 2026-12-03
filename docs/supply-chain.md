@@ -379,6 +379,28 @@ actually used", 2026-10-29.
 passing user options through `deepMerge`, or anything in the runtime bundle
 starts depending on it.
 
+### `glob` / `minimatch` in `workbox-build` (GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c, GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4)
+
+**Risk.** `glob` 11.1.0 and its `minimatch` 10.2.5 carry four moderate
+advisories: pattern-expansion denial of service, an `AbortSignal` timeout that
+does not stop traversal, and `minimatch.escape()` output that does not match
+its input literally. They are in the tree only via `vite-plugin-pwa` →
+`workbox-build` 7.4.1, which pins `glob@^11`, and npm's only offered fix is a
+`vite-plugin-pwa` downgrade to 1.1.0, which would break the build.
+
+**Why accepted.** The patterns are the `globPatterns` in `vite.config.ts` and
+the directory is `dist/` — our own constants over our own build output, with no
+outside input. It runs only while the service worker is generated and nothing
+from it reaches `dist/`. Below the `audit` job's `high` threshold, so nothing
+is red. Not forced with an `overrides` entry, because swapping a major version
+of the matcher under `workbox-build` changes which files get precached, and a
+wrong precache list fails silently in installed PWAs rather than in CI.
+The same pass (2026-12-03) cleared the critical `cross-spawn` and the moderate
+`terser` advisories with a plain `npm audit fix`.
+
+**Revisit when.** `workbox-build` moves to `glob` ≥ 13.0.8, or a `high`
+advisory lands on this path.
+
 ### No breached-password screening
 
 **Risk.** Nothing checks a chosen password against known-leaked lists, so a

@@ -91,19 +91,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = async () => {
     const { error } = await supabase.auth.signOut();
     if (error) {
-      // Reaching here does *not* mean the session survived: the SDK removes it
-      // locally on every path — 401/403/404 are swallowed on purpose, and any
-      // other error still clears the session before returning it. What failed
-      // is the revocation at Supabase, so the refresh token stays usable
-      // wherever else it is held. Nothing else in the app would ever say so.
+      // The revocation at Supabase failed (5xx, offline), so the refresh token
+      // stays usable wherever else it is held — nothing else in the app would
+      // ever say so. Since supabase-js 2.119 a `global` sign-out that fails
+      // this way also *keeps* the session in this browser (it used to clear it
+      // on every path), so pressing "Sign out" on a shared computer during a
+      // Supabase outage would leave the next person signed in as this one.
+      // `local` removes the session before it sends anything, so signing out
+      // of this device no longer depends on the network.
+      // `src/lib/supabaseSignOut.test.ts` pins that against the real library.
       reportError(error);
+      await supabase.auth.signOut({ scope: "local" });
       // The cache is ours rather than the SDK's, and it only empties because
       // `_removeSession` emits SIGNED_OUT. That is one library version away
       // from not being true, and the failure mode — the next person on this
       // browser rendering from the last person's cached groups and balances —
       // is the one thing here we can close without asking the SDK anything.
-      // `tests/../useAuth.test.tsx` pins the SDK half; this is the half that
-      // does not depend on it.
       queryClient.clear();
       lastUserId.current = null;
     }

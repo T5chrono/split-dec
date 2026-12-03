@@ -186,12 +186,11 @@ describe("AuthProvider — email/password methods", () => {
     expect(auth.passwordRecovery).toBe(false);
   });
 
-  it("a failed sign-out still empties the cache, and is reported", async () => {
-    // The SDK clears the local session on every path, including this one — the
-    // test below pins that. What fails here is the revocation at Supabase, and
-    // the cache is ours: today it empties only as a side effect of the
-    // SIGNED_OUT event that `_removeSession` emits, so the one thing worth
-    // doing without the SDK's cooperation is emptying it ourselves.
+  it("a failed sign-out falls back to a local one, empties the cache, and is reported", async () => {
+    // Since supabase-js 2.119 a failed `global` sign-out keeps the session in
+    // this browser; `local` removes it before touching the network
+    // (`src/lib/supabaseSignOut.test.ts` pins both against the real library).
+    // The cache is ours either way, so it is emptied without the SDK's help.
     const failure = { message: "network" };
     vi.mocked(supabase.auth.signOut).mockResolvedValueOnce({ error: failure } as never);
     const queryClient = renderAuth();
@@ -201,7 +200,20 @@ describe("AuthProvider — email/password methods", () => {
     await act(() => auth.signOut());
 
     expect(reportError).toHaveBeenCalledWith(failure);
+    expect(supabase.auth.signOut).toHaveBeenLastCalledWith({ scope: "local" });
     expect(queryClient.getQueryData(["groups"])).toBeUndefined();
+  });
+
+  it("a successful sign-out does not sign out a second time", async () => {
+    vi.mocked(supabase.auth.signOut).mockClear();
+    vi.mocked(reportError).mockClear();
+    renderAuth();
+    await waitFor(() => expect(authCallback).not.toBeNull());
+
+    await act(() => auth.signOut());
+
+    expect(supabase.auth.signOut).toHaveBeenCalledTimes(1);
+    expect(reportError).not.toHaveBeenCalled();
   });
 
   it("updatePassword turns every other session out", async () => {
