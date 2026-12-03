@@ -67,8 +67,8 @@ def docs_urls(env: str) -> dict[str, str | None]:
 # FastAPI's built-in OpenTelemetry (0.162+) is off in every signal. It is inert
 # today — it waits for a provider, and none is installed — but its `logs`
 # default records exception messages and stack traces, and anything that
-# installs a global provider (sentry-sdk 3 is built on OpenTelemetry) would
-# switch it on silently. Errors reach Sentry through monitoring.py, redacted.
+# installs a global provider (an OTel exporter, or sentry-sdk's opt-in
+# `OTLPIntegration`) would switch it on silently. Errors reach Sentry through monitoring.py, redacted.
 TELEMETRY_OFF = {"tracing": False, "metrics": False, "logs": False, "auto_configure": False}
 
 app = FastAPI(title="SplitDec API", telemetry=TELEMETRY_OFF, **docs_urls(ENV))
@@ -234,8 +234,9 @@ async def health_sentry(
     end to end — look that id up in Sentry, and if it is there, reporting
     works. `logentry_event_id` is the same question asked of `logger.error`,
     which is the path every alert in this codebase actually takes and which
-    depends on a default integration nothing here configures; `null` means
-    that promotion is off and every alert is going nowhere. The flush is what
+    depends on the `LoggingIntegration` that `init_monitoring` installs (a
+    default in sentry-sdk 2.x, not in 3.x); `null` means that promotion is off
+    and every alert is going nowhere. The flush is what
     makes the last two meaningful: the worker sends on a background thread,
     and without waiting the platform can freeze the instance before the
     envelope leaves.
@@ -267,7 +268,7 @@ async def health_sentry(
     # The second probe, and the one that matches what this codebase actually
     # does. Every alert it raises — the three Resend failures, `monitoring.alert`,
     # a flush that gave up — is a `logger.error`, which reaches Sentry only
-    # because `LoggingIntegration` is a *default* integration promoting ERROR
+    # because `init_monitoring` installs `LoggingIntegration` promoting ERROR
     # into an event. Until this line existed the probe exercised
     # `capture_message` and nothing else, so the route answered "reporting
     # works" on the strength of a path no alert in the app takes.

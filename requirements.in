@@ -43,6 +43,9 @@ pydantic>=2.14.2
 PyJWT[crypto]>=2.10.1
 uvicorn[standard]>=0.35.0
 python-dotenv>=1.1.1
-# The [fastapi] extra pulls nothing new — starlette and fastapi are already
-# here; it exists so the resolver fails loudly if that ever stops being true.
-sentry-sdk[fastapi]>=2.20
+# No extra: 3.0 dropped the per-framework ones ([fastapi] included), and the
+# integrations ship in the base package. 3.x is a hard floor, not a preference:
+# monitoring.py passes `data_collection`, which 2.x rejects as an unknown option,
+# and 2.x options it used to pass (`send_default_pii`, `include_local_variables`)
+# are the ones 3.x rejects.
+sentry-sdk>=3.0.1
