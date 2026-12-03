@@ -10,6 +10,7 @@ import hashlib
 import json
 import pathlib
 import re
+from urllib.parse import urlsplit
 
 CONFIG = json.loads(
     (pathlib.Path(__file__).resolve().parents[1] / "vercel.json").read_text(encoding="utf-8")
@@ -82,7 +83,10 @@ def test_www_still_redirects_to_apex():
     redirects = _www_redirects()
     assert redirects
     for redirect in redirects:
-        assert redirect["destination"].startswith("https://split-dec.app")
+        # Compared as a parsed host, not a prefix: `startswith` would also pass
+        # `https://split-dec.app.attacker.example`.
+        target = urlsplit(redirect["destination"])
+        assert (target.scheme, target.hostname) == ("https", "split-dec.app")
         assert redirect["permanent"] is True
 
 
@@ -285,9 +289,14 @@ def test_csp_allows_exactly_the_origins_the_app_uses():
         src.startswith("https://*.") for src in directives["connect-src"]
     ), "connect-src has a wildcard host; pin the exact origin"
 
-    # Google avatars, mirroring src/lib/avatarUrl.ts's allow-list. If a second
-    # OAuth provider is ever added, both places need its host.
-    assert any("googleusercontent.com" in src for src in directives["img-src"])
+    # Google avatars, mirroring src/lib/avatarUrl.ts's allow-list: the bare
+    # host and its subdomains, exactly. A substring check would also pass
+    # `evilgoogleusercontent.com`. If a second OAuth provider is ever added,
+    # both places need its host.
+    assert {
+        "https://googleusercontent.com",
+        "https://*.googleusercontent.com",
+    } <= set(directives["img-src"])
 
     # Vite inlines the smallest Manrope subset as a base64 woff2 in the built
     # CSS, so 'self' alone would drop a font that is actually used.
