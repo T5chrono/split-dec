@@ -46,6 +46,7 @@ quietly. Check these at each release.
 | --- | --- | --- |
 | Dependency graph, Dependabot alerts, Dependabot security updates | all enabled | GitHub → Settings → Code security |
 | Secret scanning + push protection | enabled (free on public repos) | GitHub → Settings → Code security |
+| Code scanning (CodeQL default setup, `default` query suite) | enabled 2026-12-03; not a required check | GitHub → Settings → Code security |
 | Workflow permissions | *Read repository contents*, and "allow Actions to create and approve pull requests" **off** | GitHub → Settings → Actions → General |
 | Private vulnerability reporting | enabled — `SECURITY.md` points at it | GitHub → Settings → Code security |
 | Firewall rule "CSP report flood limit" | `path equals /api/csp-report`, 100 req/60s per IP, deny 5m | Vercel project — inspect with `vercel firewall rules list` |
@@ -381,7 +382,7 @@ starts depending on it.
 
 ### `glob` / `minimatch` in `workbox-build` (GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c, GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4)
 
-**Risk.** `glob` 11.1.0 and its `minimatch` 10.2.5 carry four moderate
+**Risk.** `glob` 11.1.0 and its `minimatch` 10.2.6 carry four moderate
 advisories: pattern-expansion denial of service, an `AbortSignal` timeout that
 does not stop traversal, and `minimatch.escape()` output that does not match
 its input literally. They are in the tree only via `vite-plugin-pwa` →
@@ -396,7 +397,9 @@ is red. Not forced with an `overrides` entry, because swapping a major version
 of the matcher under `workbox-build` changes which files get precached, and a
 wrong precache list fails silently in installed PWAs rather than in CI.
 The same pass (2026-12-03) cleared the critical `cross-spawn` and the moderate
-`terser` advisories with a plain `npm audit fix`.
+`terser` advisories with a plain `npm audit fix`. The two `glob` alerts
+closed on their own; Dependabot alerts #70 and #73 (`minimatch`) were dismissed
+as "vulnerable code not actually used", 2026-12-03.
 
 **Revisit when.** `workbox-build` moves to `glob` ≥ 13.0.8, or a `high`
 advisory lands on this path.
