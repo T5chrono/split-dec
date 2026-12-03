@@ -3,18 +3,17 @@ import { createClient } from "@supabase/supabase-js";
 
 /** Does a *failed* sign-out still clear the session in this browser?
  *
- *  An external review said it might not: `useAuth.signOut` used to discard the
- *  SDK's error, so "the logout failed and the tokens are still here" would have
- *  looked exactly like success. Reading `@supabase/auth-js` says otherwise — it
- *  removes the local session on every path, including the one that returns an
- *  error — which is why that finding was closed rather than fixed.
+ *  An external review said it might not. Up to supabase-js 2.118 the answer was
+ *  yes on every path, and this file pinned that. 2.119 changed it: a `global`
+ *  sign-out (the default) whose revocation request fails now returns the error
+ *  and *keeps* the session, while `local` removes the session before it sends
+ *  anything. This test failed on that upgrade, as it was written to, and
+ *  `useAuth.signOut` now falls back to `local` when the default call fails.
  *
- *  That is an implementation detail, not a documented promise, and this
- *  codebase pins its dependencies but bumps them. So the reasoning the finding
- *  was closed on is asserted here against the real library rather than left in
- *  a review comment: if a future version returns the error *without* clearing,
- *  this fails, and someone gets to decide again with the facts in front of
- *  them.
+ *  Both halves are asserted against the real library, because the fallback is
+ *  only as good as `local` actually clearing, and that is an implementation
+ *  detail rather than a documented promise. If either flips again, this fails
+ *  and someone gets to decide again with the facts in front of them.
  *
  *  Everything else about sign-out is tested against a mocked client in
  *  `src/hooks/useAuth.test.tsx`. A mock cannot answer this question, because
@@ -82,15 +81,23 @@ function clientWithFailingLogout() {
 }
 
 describe("supabase-js signOut, when the server refuses", () => {
-  it("still removes the session from this browser", async () => {
+  it("keeps the session for a global sign-out, and says so", async () => {
     const { supabase, fetchImpl } = clientWithFailingLogout();
-    expect(store[STORAGE_KEY]).toBeDefined();
 
     const { error } = await supabase.auth.signOut();
 
     expect(fetchImpl).toHaveBeenCalled(); // it really did try
     expect(error).not.toBeNull(); // and really did fail
-    expect(store[STORAGE_KEY]).toBeUndefined(); // and cleared up anyway
+    expect(store[STORAGE_KEY]).toBeDefined(); // so useAuth must not stop here
+  });
+
+  it("still removes the session for a local sign-out", async () => {
+    const { supabase } = clientWithFailingLogout();
+    expect(store[STORAGE_KEY]).toBeDefined();
+
+    await supabase.auth.signOut({ scope: "local" });
+
+    expect(store[STORAGE_KEY]).toBeUndefined();
     expect((await supabase.auth.getSession()).data.session).toBeNull();
   });
 });
