@@ -281,6 +281,10 @@ const dict = {
     inviteEmailBody:
       'I\'d like to split expenses with you in the group "{group}" on SplitDec. Sign in using this email address and the invitation will be waiting for you.',
     deleteExpense: "Delete expense",
+    repeatWithToday: "Repeat with today's date",
+    repeatExpense: "Repeat expense",
+    repeatMembersLeft:
+      "Some people in the original expense are no longer in the group, so they were left out. Check the split.",
     save: "Save",
     youOwe: "you pay",
     owedToYou: "you receive",
@@ -550,6 +554,10 @@ const dict = {
     inviteEmailBody:
       "Chcę dzielić z Tobą wydatki w grupie „{group}” w SplitDec. Zaloguj się, używając tego adresu e-mail, a zaproszenie będzie na Ciebie czekać.",
     deleteExpense: "Usuń wydatek",
+    repeatWithToday: "Ponów z dzisiejszą datą",
+    repeatExpense: "Ponów wydatek",
+    repeatMembersLeft:
+      "Część osób z oryginalnego wydatku nie należy już do grupy, więc je pominięto. Sprawdź podział.",
     save: "Zapisz",
     youOwe: "płacisz",
     owedToYou: "otrzymujesz",
