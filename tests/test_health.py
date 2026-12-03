@@ -174,9 +174,9 @@ class TestLogentryProbe:
 
     Every alert this codebase raises is a `logger.error` — the three Resend
     failures, `monitoring.alert`, a flush that gave up — and each reaches
-    Sentry only because `LoggingIntegration` is a *default* integration that
-    promotes ERROR into an event. Nothing in `init_monitoring` configures it,
-    so the assumption is invisible, and until this probe existed the route
+    Sentry only because `init_monitoring` installs `LoggingIntegration` at
+    `event_level=ERROR` — an SDK default until 3.0 dropped it, which is how
+    the assumption stayed invisible, and until this probe existed the route
     answered "reporting works" having exercised `capture_message` and nothing
     else: a path no alert in the app takes.
     """

@@ -6,28 +6,37 @@ things this codebase works hardest to keep out of logs. On the server the
 specific hazards are different from the browser's, and worse:
 
   - **Local variables.** `sentry-sdk` attaches every stack frame's locals by
-    default. One frame up from any database error sits `DATABASE_URL` with the
-    pooler password in it; inside `auth.py` sits the caller's raw bearer token;
-    inside `invitations.py`, an email address and its `recipient_key` hash.
-    A stack trace here is a credential dump unless `include_local_variables` is
-    off, and it is the single most important line in `init()` below.
+    default — and since 3.0 it no longer even scrubs them. One frame up from
+    any database error sits `DATABASE_URL` with the pooler password in it;
+    inside `auth.py` sits the caller's raw bearer token; inside
+    `invitations.py`, an email address and its `recipient_key` hash. A stack
+    trace here is a credential dump unless `stack_frame_variables` is off, and
+    it is the single most important line in `init()` below.
   - **Request bodies.** An expense POST *is* the user's data — description,
-    amount, who paid, how it splits. `max_request_body_size="never"`.
-  - **Headers.** `send_default_pii=False` already substitutes `Authorization`
-    and `Cookie` (`SENSITIVE_HEADERS` in the SDK), but that is a deny-list, and
-    the header it does not know about is `X-Health-Key` — the shared secret for
-    `/api/health/db`. So headers are allow-listed here instead: a deny-list is
-    wrong by default for anything a future endpoint might add.
+    amount, who paid, how it splits. `http_bodies=[]` and
+    `max_request_body_size="never"`.
+  - **Headers.** The SDK's own filter is a deny-list of name fragments
+    (`auth`, `token`, `key`, ...), which is wrong by default for anything a
+    future endpoint might add. So headers are allow-listed twice: in
+    `data_collection`, which is substring-matched, and exactly in
+    `_scrub_request`.
   - **URLs.** `/api/groups/<uuid>/expenses` names a group; `?` and `#` never
     carry a credential on this side the way they do in the browser, but they
     are dropped anyway rather than reasoned about per endpoint.
   - **The error's own message**, which is the one nothing above covers and the
     one we do not write. A unique-violation on `users.email` reaches Sentry as
     `DETAIL: Key (email)=(someone@example.com) already exists`. Same for
-    `logentry`, the field `LoggingIntegration` fills from any `logger.error()`
-    — that integration is on by default, and `integrations=[...]` adds to the
-    defaults rather than replacing them, so it is live whether or not this
-    codebase uses it yet.
+    `logentry`, the field `LoggingIntegration` fills from every `logger.error()`
+    — which is how every alert in this codebase reaches Sentry, so it is the
+    one field guaranteed to be used.
+
+**What `init()` passes is the whole contract, and that is new in 3.0.** In 2.x
+`send_default_pii=False` and `include_local_variables=False` did most of this,
+and `LoggingIntegration` was a default integration promoting ERROR to an event
+without being asked. 3.0 removed both options (passing either is a `TypeError`
+at import, i.e. an outage), replaced them with `data_collection` whose defaults
+collect *everything*, and stopped enabling `LoggingIntegration` at all. Each of
+those is now spelled out below and pinned in `tests/test_monitoring.py`.
 
 `transaction` is left alone deliberately: the FastAPI integration sets it to the
 *route pattern* (`/api/groups/{group_id}/expenses`), which is already folded and
@@ -52,6 +61,7 @@ from urllib.parse import urlsplit
 
 import sentry_sdk
 from sentry_sdk.integrations.fastapi import FastApiIntegration
+from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.integrations.starlette import StarletteIntegration
 
 from .config import SENTRY_DSN, SENTRY_ENVIRONMENT, SENTRY_RELEASE, current_env
@@ -115,20 +125,19 @@ def alert(message: str) -> None:
     is wrong and a person has to look — not for anything a caller can trigger
     at will, which is how an alert channel becomes noise nobody reads.
 
-    **One call, deliberately.** `LoggingIntegration` is on by default with
-    `event_level=ERROR`, and `integrations=[...]` adds to the defaults rather
-    than replacing them (see the module docstring), so `logger.error` is
-    already an event. Adding an explicit `capture_message` beside it produced
+    **One call, deliberately.** `init_monitoring` installs `LoggingIntegration`
+    with `event_level=ERROR`, so `logger.error` is already an event. Adding an explicit `capture_message` beside it produced
     *two* — a `message` event and a `logentry` event, one incident arriving as
     two issues — on precisely the channel this codebase works hardest to keep
     meaningful. The mocked `init()` in the test suite hid it, so
     `TestErrorIsTheEventContract` pins the promotion instead.
 
-    That the whole module leans on an SDK default is the fair objection to
-    this, and the answer is the test rather than a second call: every `ERROR`
-    in `emailer.py` relies on exactly the same promotion, so an explicit
-    capture here would have bought consistency nowhere while costing a
-    duplicate everywhere it was used.
+    Until sentry-sdk 3.0 that promotion was an SDK default nothing here
+    configured; 3.0 dropped it, which is why it is now passed explicitly. The
+    answer to "what if it stops" is still the test rather than a second call:
+    every `ERROR` in `emailer.py` relies on exactly the same promotion, so an
+    explicit capture here would have bought consistency nowhere while costing
+    a duplicate everywhere it was used.
 
     No DSN means no SDK, so this degrades to the log line on its own — which
     is how the suite and a local uvicorn stay out of the issue stream.
@@ -239,10 +248,10 @@ def _scrub_exception(exception: dict[str, Any]) -> dict[str, Any]:
 def _scrub_logentry(logentry: dict[str, Any]) -> dict[str, Any]:
     """A log record promoted to an event.
 
-    `LoggingIntegration` is on by default and `integrations=[...]` *adds* to the
-    defaults rather than replacing them, so every `logger.error()` in this
-    codebase's future becomes an event whose body is this field. There are none
-    today; this exists so that the first one is not also the first leak.
+    `init_monitoring` installs `LoggingIntegration` at `event_level=ERROR`, so
+    every `logger.error()` becomes an event whose body is this field — every
+    alert in the codebase arrives here, and so would the first careless
+    f-string with an address in it.
     """
     scrubbed = dict(logentry)
     for key in ("message", "formatted"):
@@ -318,18 +327,70 @@ def init_monitoring() -> None:
         dsn=SENTRY_DSN,
         environment=SENTRY_ENVIRONMENT,
         release=SENTRY_RELEASE or None,
-        integrations=[StarletteIntegration(), FastApiIntegration()],
+        integrations=[
+            StarletteIntegration(),
+            FastApiIntegration(),
+            # Every alert in this codebase is a `logger.error` and reaches
+            # Sentry only through this line. 2.x installed it by default at
+            # `event_level=ERROR`; 3.0 installs nothing, and its own defaults
+            # here would be `event_level=None` (no events at all) and
+            # `level=INFO` (every INFO line shipped as a Sentry *Log* — a new
+            # stream of data to a processor, never seen by `before_send`).
+            #   event_level=ERROR  — the alerting contract.
+            #   level=None         — no Sentry Logs. Errors only, as before.
+            #   breadcrumb_level=INFO — what 2.x did; scrubbed in
+            #                        `_scrub_breadcrumbs`.
+            LoggingIntegration(
+                level=None,
+                event_level=logging.ERROR,
+                breadcrumb_level=logging.INFO,
+            ),
+        ],
         # Errors only. Tracing would sample every request through a function
         # that is already pinned next to its database for latency; the number
-        # it would report is one Vercel already shows.
-        traces_sample_rate=0.0,
-        # No IP address, no cookies, no `Authorization`. See the module docstring
-        # for why this is necessary but nowhere near sufficient on its own.
-        send_default_pii=False,
-        # The important one. Without it every database error carries the pooler
-        # password and every auth error carries a live bearer token.
-        include_local_variables=False,
-        # An expense or settlement body is the user's ledger, verbatim.
+        # it would report is one Vercel already shows. `None`, not `0.0`: in 3.x
+        # a zero rate still *continues* a trace an incoming `sentry-trace`
+        # header says was sampled, and anyone can send that header. Span data
+        # never passes through `before_send`.
+        traces_sample_rate=None,
+        # 2.x default, restored. 3.0 attaches the current stack to every
+        # message event, and every alert is raised from the same `logger.error`
+        # line in `alert()` -- a stack there would change how alerts group into
+        # issues for no diagnostic gain.
+        attach_stacktrace=False,
+        # Replaces 2.x's `send_default_pii=False` + `include_local_variables=
+        # False`, both of which 3.0 rejects. Every field spelled out: the
+        # defaults for an omitted one are "collect it", so a field left out is
+        # a field turned on. Mirrors `dataCollection` in src/lib/monitoring.ts.
+        data_collection={
+            # The important one. Without it every database error carries the
+            # pooler password and every auth error carries a live bearer token
+            # -- and 3.0's default is on, unscrubbed.
+            "stack_frame_variables": False,
+            # No IP address, no user id/email from instrumentation.
+            "user_info": False,
+            "cookies": {"mode": "off"},
+            "url_query_params": {"mode": "off"},
+            # Substring match, so `accept` also admits `accept-language`;
+            # `_scrub_request` then cuts it to the exact set.
+            "http_headers": {
+                "request": {"mode": "allowlist", "terms": sorted(_ALLOWED_HEADERS)}
+            },
+            # An expense or settlement body is the user's ledger, verbatim.
+            "http_bodies": [],
+            # asyncpg is auto-instrumented; its query parameters are ledger
+            # rows and email addresses.
+            "database_query_data": False,
+            "queues": False,
+            "graphql": {"document": False, "variables": False},
+            "gen_ai": {"inputs": False, "outputs": False},
+            "mcp": {"inputs": False, "outputs": False},
+            # Lines of our own source around each frame: public code, no
+            # values. The SDK default, stated so the dict is complete.
+            "frame_context_lines": 5,
+        },
+        # Belt and braces with `http_bodies=[]`: the size cap still applies on
+        # top of it in 3.x.
         max_request_body_size="never",
         # Release health, off. The SDK opens a session for every request
         # (`track_session` in the ASGI integration) and a background thread

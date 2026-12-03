@@ -602,26 +602,33 @@ precisely what the rest of this codebase works to keep out of logs:
   clicked element (`_htmlElementAsString` in @sentry/core), and `ExpensesTab`
   puts the expense *description* in an aria-label. Attribute **values** are
   stripped from the selector; the structure stays.
-- Server side, `include_local_variables=False` is the single most load-bearing
-  option in the file: one frame up from any database error sits `DATABASE_URL`
-  with the pooler password, and inside `auth.py` the caller's raw bearer token.
-  `max_request_body_size="never"` for the same reason — an expense POST *is* the
-  ledger. Headers are **allow-listed, not deny-listed**: `send_default_pii=False`
-  covers `Authorization` and `Cookie`, but the SDK has never heard of
-  `X-Health-Key`.
+- Server side, `data_collection={"stack_frame_variables": False, ...}` is the
+  single most load-bearing option in the file: one frame up from any database
+  error sits `DATABASE_URL` with the pooler password, and inside `auth.py` the
+  caller's raw bearer token. `http_bodies=[]` (plus
+  `max_request_body_size="never"`) for the same reason — an expense POST *is*
+  the ledger. Headers are **allow-listed, not deny-listed**: the SDK's own filter
+  is a list of name fragments, and it has never heard of `X-Health-Key`.
+  **`data_collection` is spelled out field by field**, same as the browser's
+  `dataCollection`: sentry-sdk 3.0 removed `send_default_pii` and
+  `include_local_variables` (passing either is a `TypeError` at import — an
+  outage, since the suite mocks `init()` and would not notice), and every field
+  of its replacement defaults to *collect*, locals included and no longer
+  scrubbed. A field left out is a field turned on.
+  `tests/test_monitoring.py::TestRealClient` builds a real client from
+  `init_monitoring`'s options, so an option the installed SDK rejects fails CI.
 - **The error's own message**, which none of the above touches and which this
   codebase does not write. A unique violation on `users.email` arrives as
   `DETAIL: Key (email)=(someone@example.com) already exists`. Same for
-  `logentry`: `LoggingIntegration` is on by default and `integrations=[...]`
-  *adds* to the defaults rather than replacing them, so any future
-  `logger.error()` becomes an event body. **Breadcrumb text is held to the same
+  `logentry`: every `logger.error()` becomes an event body (see the alerting
+  contract below), so every alert arrives through it. **Breadcrumb text is held to the same
   standard**, and that is the point rather than an extra: `logger.warning`
   becomes a breadcrumb where `logger.error` becomes an event body, and in the
   browser the default `console` integration puts `ErrorBoundary`'s own
   `console.error("Unhandled error", …)` there — so scrubbing only the loud door
   let the *level of a log call* decide whether an address shipped. All of them
   get UUID **and** email redaction; stack frames are left alone, because they
-  name our own files and `include_local_variables=False` means they carry no
+  name our own files and `stack_frame_variables: False` means they carry no
   values.
 
 Identifiers are matched by **shape** — every id in `models.py` is a UUID — rather
@@ -708,10 +715,14 @@ probe events delivered, the first events `splitdec-api` has ever received from
 the function rather than from a laptop.
 
 **`logger.error` is an event, and that is the contract the whole alerting
-design rests on.** `LoggingIntegration` is a *default* integration running at
-`event_level=ERROR`, and `integrations=[...]` adds to the defaults rather than
-replacing them — so an ERROR becomes a Sentry event with nothing in
-`init_monitoring` saying so. Everything worth waking somebody for is therefore
+design rests on.** `init_monitoring` passes
+`LoggingIntegration(level=None, event_level=logging.ERROR,
+breadcrumb_level=logging.INFO)` explicitly, and it has to: in sentry-sdk 2.x
+this was a default integration promoting ERROR with nothing configured, but 3.0
+stopped enabling it, and when listed its own defaults are `event_level=None` (no
+events) and `level=INFO` (every INFO line shipped as a Sentry *Log*, a stream
+`before_send` never sees). `level=None` keeps the deployment errors-only; Sentry
+Logs would be new data to a processor and a `legal.ts` question. Everything worth waking somebody for is therefore
 an ERROR and nothing else may use that level: the three Resend failure paths,
 `monitoring.alert`, a missing `SENTRY_DSN` outside development, and a flush
 that timed out. WARNING is a breadcrumb attached to some later unrelated event,
@@ -720,14 +731,25 @@ of its own while invitations, the mechanism by which group access is granted,
 stopped being delivered. **Do not add an explicit `capture_message` beside an
 `logger.error`**: that was tried and produced two events per alert, a `message`
 and a `logentry`, one incident arriving as two issues. Because the suite mocks
-`init()`, the promotion never runs there and nothing in the tests would notice
-it breaking, so `tests/test_monitoring.py::TestErrorIsTheEventContract` pins the
-assumption directly — default integrations not disabled, nothing in
-`disabled_integrations`, no hand-rolled `LoggingIntegration` replacing the
-default, and the default's `event_level` read from the SDK rather than assumed.
-Verified end to end against production on 2026-09-17 via the two-probe health
-route: a `logger.error` arrived as its own event, was classified high priority,
-tripped the project's alert rule and reached the maintainer's mailbox.
+`init()`, `tests/test_monitoring.py::TestErrorIsTheEventContract` pins the
+configuration (exactly one explicit `LoggingIntegration`, `event_level` ERROR,
+no logs handler, nothing in `disabled_integrations`, which beats `integrations`)
+and `TestRealClient` checks the behaviour against the installed SDK with only
+the transport replaced: one `logger.error` is one event, WARNING/INFO send
+nothing, no `log` items, and `last_event_id()` tells the health route's two
+probes apart. Verified end to end against production on 2026-09-17 via the
+two-probe health route on 2.x: a `logger.error` arrived as its own event, was
+classified high priority, tripped the project's alert rule and reached the
+maintainer's mailbox. **Re-run that route after any sentry-sdk major bump** —
+the tests prove the SDK produces the event, not that Sentry receives it.
+
+Two more 3.0 changes `init_monitoring` reverses on purpose: `traces_sample_rate`
+is `None`, not `0.0` (a zero rate still continues a trace that an incoming
+`sentry-trace` header claims was sampled, and span data skips `before_send`),
+and `attach_stacktrace=False` (3.0 attaches the current stack to every message,
+and every alert comes from the same line in `alert()`, so it would regroup
+alerts into one issue). One 3.0 change works in our favour: a `before_send`
+that raises now drops the event instead of sending it unscrubbed.
 
 **A flush that gives up says so** (`monitoring._flush_reporting_loss`). This is
 the outage above recurring one event at a time, and three things hide it:
@@ -1308,9 +1330,9 @@ cosmetic one. (`data:` URIs and inline `<svg>` are refused or stripped by Gmail/
   `event_id` comes from `capture_message`; `logentry_event_id` comes from a
   `logger.error`, which is the path *every* alert in this codebase actually
   takes — the three Resend failures, `monitoring.alert`, a flush that gave up.
-  That path works only because `LoggingIntegration` is a **default** integration
-  promoting ERROR into an event, which nothing in `init_monitoring` configures
-  and nothing else would notice losing. For a year the probe exercised
+  That path works only because `init_monitoring` installs `LoggingIntegration`
+  at `event_level=ERROR` — a default in sentry-sdk 2.x, gone in 3.0, and so
+  exactly the thing a dependency bump can lose without anything else noticing. For a year the probe exercised
   `capture_message` alone and so answered "reporting works" about a path no
   alert takes. `logentry_event_id` is `null` when the promotion is off, and it
   is computed by *comparing* `last_event_id()` against the message probe's id

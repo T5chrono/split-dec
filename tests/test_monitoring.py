@@ -417,17 +417,20 @@ class TestAlert:
 
 
 class TestErrorIsTheEventContract:
-    """`logger.error` is an event. The whole module depends on it.
+    """`logger.error` is an event. Every alert in the codebase depends on it.
 
-    `emailer.py`'s three failure paths and `monitoring.alert` all reach Sentry
-    only because `LoggingIntegration` is a *default* integration running at
-    `event_level=ERROR`. Nothing in `init_monitoring` says so, which is the
-    fair objection to leaning on it — a future `init()` gaining
-    `default_integrations=False` or a `disabled_integrations` entry would
-    switch every one of those alerts off at once, silently, and the suite
-    would not notice because it mocks `init`.
+    `emailer.py`'s three failure paths, `monitoring.alert` and the flush-loss
+    check all reach Sentry only through `LoggingIntegration` running at
+    `event_level=ERROR`. In sentry-sdk 2.x that was a default nobody had to
+    configure. 3.0 changed it twice over: the integration is no longer enabled
+    unless listed, and when listed its `event_level` defaults to `None` — no
+    events at all — while `level=INFO` starts shipping every INFO line as a
+    Sentry *Log*, a data stream `before_send` never sees. Either change alone
+    switches every alert off with nothing in the suite noticing, because the
+    suite mocks `init`.
 
-    So the assumption is pinned here rather than restated in a docstring.
+    So the configuration is pinned here, and `TestRealClient` below checks the
+    behaviour against the SDK actually installed.
     """
 
     @pytest.fixture
@@ -442,26 +445,162 @@ class TestErrorIsTheEventContract:
         monitoring.init_monitoring()
         return recorded
 
+    @staticmethod
+    def logging_integration(options):
+        from sentry_sdk.integrations.logging import LoggingIntegration
+
+        found = [i for i in options["integrations"] if isinstance(i, LoggingIntegration)]
+        assert len(found) == 1, "LoggingIntegration must be passed explicitly, once"
+        return found[0]
+
     def test_default_integrations_are_not_switched_off(self, options):
         assert options.get("default_integrations", True) is not False
 
     def test_nothing_is_added_to_disabled_integrations(self, options):
+        """`disabled_integrations` wins over `integrations`, so an entry here
+        would undo the explicit one below."""
         assert not options.get("disabled_integrations")
 
-    def test_the_logging_integration_is_not_among_the_explicit_ones(self, options):
-        """Passing one's own `LoggingIntegration` replaces the default, and the
-        replacement may carry a different `event_level`. Today none is passed;
-        if that changes, the level has to be checked rather than assumed."""
-        names = {type(i).__name__ for i in options["integrations"]}
-        assert "LoggingIntegration" not in names
+    def test_error_is_promoted_to_an_event(self, options):
+        handler = self.logging_integration(options)._event_handler
+        assert handler is not None
+        assert handler.level == logging.ERROR
 
-    def test_the_integration_default_is_still_error(self):
-        """The level the promotion happens at, read from the SDK rather than
-        assumed. A release that moved it would break every alert in this
-        codebase and nothing else here would catch it."""
-        from sentry_sdk.integrations.logging import LoggingIntegration
+    def test_nothing_is_sent_as_a_sentry_log(self, options):
+        """Errors only. Sentry Logs would be a second stream of log text to a
+        processor, outside `before_send` and therefore unredacted."""
+        assert self.logging_integration(options)._logs_handler is None
 
-        assert LoggingIntegration()._handler.level == logging.ERROR
+
+class _Recorder:
+    """A transport that keeps envelopes instead of sending them."""
+
+    def __init__(self):
+        from sentry_sdk.transport import Transport
+
+        class Recorder(Transport):
+            def capture_envelope(inner, envelope):  # noqa: N805
+                self.envelopes.append(envelope)
+
+        self.envelopes: list = []
+        self.transport = Recorder()
+
+    def items(self, kind):
+        return [i for e in self.envelopes for i in e.items if i.type == kind]
+
+    def events(self):
+        return [i.get_event() for i in self.items("event")]
+
+
+class TestRealClient:
+    """`init_monitoring`'s options, given to the SDK that is actually installed.
+
+    Every other test here mocks `sentry_sdk.init`, which is how a major version
+    can change underneath this module unnoticed: 3.0 raises `TypeError` on the
+    2.x options `send_default_pii` and `include_local_variables`, at import,
+    in production only, while a suite that never builds a client stays green.
+    Here a real client is built — only the transport is replaced — so an option
+    the SDK rejects fails this test, and the behaviour the alerts depend on is
+    observed rather than inferred from private attributes.
+    """
+
+    @pytest.fixture
+    def sent(self, monkeypatch):
+        import sentry_sdk
+
+        monkeypatch.setattr(
+            monitoring, "SENTRY_DSN", "https://k@o0.ingest.de.sentry.io/1"
+        )
+        # 3.x prints a setup hint when it thinks a coding agent is running it.
+        monkeypatch.setenv("SENTRY_AGENT_HINTS", "0")
+        recorder = _Recorder()
+        real_init = sentry_sdk.init
+        monkeypatch.setattr(
+            sentry_sdk,
+            "init",
+            lambda **kwargs: real_init(transport=recorder.transport, **kwargs),
+        )
+        monitoring.init_monitoring()
+        assert sentry_sdk.get_client().is_active()
+        yield recorder
+        sentry_sdk.get_client().close()
+        sentry_sdk.get_global_scope().set_client(None)
+
+    def test_an_error_log_line_is_exactly_one_event(self, sent):
+        logging.getLogger("splitdec.test").error("Resend refused %s", "the key")
+        events = sent.events()
+        assert len(events) == 1
+        assert events[0]["level"] == "error"
+        assert events[0]["logentry"]["formatted"] == "Resend refused the key"
+
+    def test_lower_levels_send_nothing_and_nothing_is_a_sentry_log(self, sent):
+        import sentry_sdk
+
+        log = logging.getLogger("splitdec.test")
+        log.warning("a warning")
+        log.info("an info line")
+        log.error("the error")
+        sentry_sdk.flush(1.0)
+        assert len(sent.events()) == 1
+        assert sent.items("log") == []
+
+    def test_the_health_probe_can_tell_its_two_events_apart(self, sent):
+        """`/api/health/sentry` reports the logger probe as `last_event_id()`
+        compared against the message probe's id. That only works while the
+        logger call produces an event of its own and updates the scope."""
+        import sentry_sdk
+
+        message_id = sentry_sdk.capture_message("probe", level="error")
+        logging.getLogger("splitdec.test").error("logentry probe")
+        after = sentry_sdk.last_event_id()
+        assert after is not None and after != message_id
+        assert [e["event_id"] for e in sent.events()] == [message_id, after]
+
+    def test_local_variables_never_leave(self, sent):
+        """3.0's default for `stack_frame_variables` is on, and unscrubbed."""
+        import sentry_sdk
+
+        def connect():
+            # Built at run time, so the value appears in no source line --
+            # `frame_context_lines` ships those, and they are not the leak.
+            password = "-".join(["pooler", "password", "hunter2"])  # noqa: F841
+            raise RuntimeError("could not connect")
+
+        try:
+            connect()
+        except RuntimeError:
+            sentry_sdk.capture_exception()
+        (event,) = sent.events()
+        frames = event["exception"]["values"][0]["stacktrace"]["frames"]
+        assert all("vars" not in f for f in frames)
+        assert "pooler-password-hunter2" not in repr(event)
+
+    def test_a_message_carries_no_stack(self, sent):
+        """3.0 attaches one by default; every alert is raised from the same
+        line in `alert()`, so a stack would regroup alerts into one issue."""
+        monitoring.alert("the roof is on fire")
+        (event,) = sent.events()
+        assert "stacktrace" not in event
+        assert not event.get("threads")
+
+    def test_no_user_identity_is_collected(self, sent):
+        import sentry_sdk
+
+        data = sentry_sdk.get_client().options["data_collection"]
+        assert data["user_info"] is False
+        assert data["http_bodies"] == []
+        assert data["cookies"]["mode"] == "off"
+        assert data["url_query_params"]["mode"] == "off"
+        assert data["http_headers"]["request"]["mode"] == "allowlist"
+        assert data["database_query_data"] is False
+
+    def test_tracing_is_off_rather_than_sampled_at_zero(self, sent):
+        """A zero rate still continues a trace an incoming header says was
+        sampled; `None` starts and continues nothing."""
+        import sentry_sdk
+        from sentry_sdk.tracing_utils import has_tracing_enabled
+
+        assert not has_tracing_enabled(sentry_sdk.get_client().options)
 
 
 def test_fastapi_builtin_telemetry_is_off():
