@@ -5,6 +5,7 @@ import { renderWithProviders } from "../test/utils";
 import ExpenseFormModal from "./ExpenseFormModal";
 import type { Expense, GroupDetail } from "../lib/types";
 import { api } from "../lib/api";
+import { todayLocalISO } from "../lib/dates";
 
 // A different value on every call, so a test can tell a reused key from a
 // freshly minted one — which is the whole difference between a retry and a
@@ -680,5 +681,148 @@ describe("ExpenseFormModal — shared-budget group", () => {
 
     const [, body] = vi.mocked(api.patch).mock.calls[0];
     expect(body).not.toHaveProperty("splits");
+  });
+});
+
+describe("ExpenseFormModal — repeating an expense with today's date", () => {
+  const rent: Expense = {
+    id: "rent-nov",
+    group_id: group.id,
+    description: "Rent",
+    category: "Rent",
+    split_type: "EXACT",
+    total_amount: "3000.0000",
+    currency: "PLN",
+    paid_by_user_id: alice.id,
+    expense_date: "2026-11-01",
+    created_at: "2026-11-01T00:00:00Z",
+    created_by: null,
+    updated_by: null,
+    updated_at: null,
+    splits: [
+      { user_id: alice.id, owed_amount: "1500.0000" },
+      { user_id: bob.id, owed_amount: "1000.0000" },
+      { user_id: carol.id, owed_amount: "500.0000" },
+    ],
+  };
+
+  it("offers Repeat in the edit view only, and fires onRepeat", async () => {
+    const onRepeat = vi.fn();
+    const { unmount } = renderWithProviders(
+      <ExpenseFormModal
+        group={group}
+        expense={rent}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        onRepeat={onRepeat}
+      />,
+    );
+    await userEvent.setup().click(screen.getByRole("button", { name: /repeat with today/i }));
+    expect(onRepeat).toHaveBeenCalledTimes(1);
+    unmount();
+
+    renderWithProviders(
+      <ExpenseFormModal group={group} expense={null} onClose={vi.fn()} onSaved={vi.fn()} />,
+    );
+    expect(screen.queryByRole("button", { name: /repeat with today/i })).not.toBeInTheDocument();
+  });
+
+  it("creates a new expense identical to the template except for today's date", async () => {
+    vi.mocked(api.post).mockResolvedValue({} as Expense);
+    renderWithProviders(
+      <ExpenseFormModal
+        group={group}
+        expense={null}
+        template={rent}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Repeat expense")).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: /add expense/i }));
+
+    expect(api.patch).not.toHaveBeenCalled();
+    const [path, body, key] = vi.mocked(api.post).mock.calls[0];
+    expect(path).toBe(`/groups/${group.id}/expenses`);
+    expect(key).toBeTruthy();
+    expect(body).toEqual({
+      description: "Rent",
+      category: "Rent",
+      split_type: "EXACT",
+      total_amount: "3000.00",
+      currency: "PLN",
+      paid_by_user_id: alice.id,
+      expense_date: todayLocalISO(),
+      splits: [
+        { user_id: alice.id, amount: "1500.00" },
+        { user_id: bob.id, amount: "1000.00" },
+        { user_id: carol.id, amount: "500.00" },
+      ],
+    });
+  });
+
+  it("copies a percentage split as the exact amounts it came to", async () => {
+    vi.mocked(api.post).mockResolvedValue({} as Expense);
+    const thirds: Expense = {
+      ...rent,
+      split_type: "PERCENTAGE",
+      total_amount: "100.0000",
+      splits: [
+        { user_id: alice.id, owed_amount: "33.3400" },
+        { user_id: bob.id, owed_amount: "33.3300" },
+        { user_id: carol.id, owed_amount: "33.3300" },
+      ],
+    };
+    renderWithProviders(
+      <ExpenseFormModal
+        group={group}
+        expense={null}
+        template={thirds}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    await userEvent.setup().click(screen.getByRole("button", { name: /add expense/i }));
+
+    const [, body] = vi.mocked(api.post).mock.calls[0];
+    expect(body).toMatchObject({
+      split_type: "EXACT",
+      splits: [
+        { user_id: alice.id, amount: "33.34" },
+        { user_id: bob.id, amount: "33.33" },
+        { user_id: carol.id, amount: "33.33" },
+      ],
+    });
+  });
+
+  it("leaves out people who have left the group, and says so", () => {
+    const withoutCarol: GroupDetail = { ...group, members: [alice, bob] };
+    renderWithProviders(
+      <ExpenseFormModal
+        group={withoutCarol}
+        expense={null}
+        template={rent}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/no longer in the group/i)).toBeInTheDocument();
+    const checked = screen
+      .getAllByRole("checkbox")
+      .filter((el) => (el as HTMLInputElement).checked);
+    expect(checked).toHaveLength(2);
+  });
+
+  it("says nothing when everybody is still there", () => {
+    renderWithProviders(
+      <ExpenseFormModal
+        group={group}
+        expense={null}
+        template={rent}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText(/no longer in the group/i)).not.toBeInTheDocument();
   });
 });

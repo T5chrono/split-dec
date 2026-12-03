@@ -353,6 +353,35 @@ describe("ExpensesTab — filter by month", () => {
     expect(screen.getByText("October rent")).toBeInTheDocument();
   });
 
+  it("repeats an older expense dated today and follows it to this month", async () => {
+    serve([dated("e2", "October rent", "2026-10-01")]);
+    vi.mocked(api.post).mockReset();
+    vi.mocked(api.post).mockImplementation(async (_url, body) => ({
+      ...dated("e3", "October rent", (body as { expense_date: string }).expense_date),
+    }));
+    const user = userEvent.setup();
+    renderWithProviders(<ExpensesTab group={group} />);
+    await user.click(screen.getByRole("button", { name: "Filter by month" }));
+    await user.click(screen.getByRole("button", { name: "Previous month" }));
+    await user.click(await screen.findByText("October rent"));
+
+    await user.click(screen.getByRole("button", { name: /repeat with today/i }));
+    expect(screen.getByText("Repeat expense")).toBeInTheDocument();
+    // The toolbar's own "Add expense" is still behind the modal; submit the form's.
+    const submit = screen
+      .getAllByRole("button", { name: /add expense/i })
+      .find((el) => el.getAttribute("type") === "submit")!;
+    await user.click(submit);
+
+    const [path, body] = vi.mocked(api.post).mock.calls[0];
+    expect(path).toBe(`/groups/${group.id}/expenses`);
+    expect(body).toMatchObject({ description: "October rent", expense_date: "2026-11-05" });
+    expect(await screen.findByText("November 2026")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(lastGetUrl()).toContain("date_from=2026-11-01&date_to=2026-11-30"),
+    );
+  });
+
   it("goes back to the first page when the month changes", async () => {
     serve(Array.from({ length: 25 }, (_, i) => dated(`e${i}`, `Item ${i}`, "2026-11-01")));
     const user = userEvent.setup();

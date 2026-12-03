@@ -8,7 +8,7 @@ import type {
   SplitInput,
   SplitType,
 } from "../lib/types";
-import { Trash2 } from "lucide-react";
+import { Repeat2, Trash2 } from "lucide-react";
 import {
   AMOUNT_PATTERN,
   COMMON_CURRENCIES,
@@ -53,15 +53,21 @@ function derivePercentages(expense: Expense): Record<string, string> {
 export default function ExpenseFormModal({
   group,
   expense,
+  template = null,
   onClose,
   onSaved,
   onDelete,
+  onRepeat,
 }: {
   group: GroupDetail;
   expense: Expense | null; // null = create
+  /** Create mode only: start from a copy of this expense, dated today
+   *  ("Repeat" — a monthly rent entered once and re-entered in one tap). */
+  template?: Expense | null;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (saved: Expense) => void;
   onDelete?: () => void; // present only when editing
+  onRepeat?: () => void; // present only when editing
 }) {
   const { session } = useAuth();
   const { t } = useI18n();
@@ -71,32 +77,59 @@ export default function ExpenseFormModal({
   // compares one.
   const shared = group.mode === "SHARED";
 
-  const [description, setDescription] = useState(expense?.description ?? "");
-  const [category, setCategory] = useState(expense?.category ?? "General");
+  // What the fields start from: the expense being edited, or the one being
+  // repeated. A repeat is an ordinary create — new row, new idempotency key —
+  // that merely starts filled in, so nothing below branches on it except the
+  // initial values.
+  const source = expense ?? template;
+  const repeating = expense == null && template != null;
+  const memberIds = new Set(group.members.map((m) => m.id));
+  // Splits may name only current members, so a repeat leaves out anybody who
+  // has since left — and says so, since the split it shows is then not the
+  // one it was copied from.
+  const copiedSplits = repeating
+    ? template.splits.filter((s) => memberIds.has(s.user_id))
+    : (source?.splits ?? []);
+  const repeatLostSomeone =
+    repeating &&
+    (!memberIds.has(template.paid_by_user_id) ||
+      (!shared && copiedSplits.length !== template.splits.length));
+
+  const [description, setDescription] = useState(source?.description ?? "");
+  const [category, setCategory] = useState(source?.category ?? "General");
   // Once the category is deliberately set — picked here, or carried in on an
   // already-categorized expense — the description stops driving it. Guessing
   // over someone's explicit choice would be worse than not guessing at all.
   const [categoryPinned, setCategoryPinned] = useState(
-    expense != null && expense.category !== "General",
+    source != null && source.category !== "General",
   );
   const [totalAmount, setTotalAmount] = useState(
-    expense ? trimAmount(expense.total_amount, expense.currency) : "",
+    source ? trimAmount(source.total_amount, source.currency) : "",
   );
-  const [currency, setCurrency] = useState(expense?.currency ?? "PLN");
-  const [paidBy, setPaidBy] = useState(expense?.paid_by_user_id ?? myId ?? "");
+  const [currency, setCurrency] = useState(source?.currency ?? "PLN");
+  const [paidBy, setPaidBy] = useState(
+    repeating && !memberIds.has(template.paid_by_user_id)
+      ? (myId ?? "")
+      : (source?.paid_by_user_id ?? myId ?? ""),
+  );
   const [expenseDate, setExpenseDate] = useState(
     expense?.expense_date ?? todayLocalISO(),
   );
-  const [splitType, setSplitType] = useState<SplitType>(expense?.split_type ?? "EQUAL");
+  // A repeated PERCENTAGE expense is copied as the exact amounts it came to:
+  // the percentages can only be reconstructed rounded (derivePercentages), so
+  // resubmitting them could shift a minor unit between members, while the
+  // stored amounts are what was actually owed.
+  const [splitType, setSplitType] = useState<SplitType>(
+    repeating && template.split_type === "PERCENTAGE"
+      ? "EXACT"
+      : (source?.split_type ?? "EQUAL"),
+  );
   const [participants, setParticipants] = useState<Set<string>>(
-    new Set(expense ? expense.splits.map((s) => s.user_id) : group.members.map((m) => m.id)),
+    new Set(source ? copiedSplits.map((s) => s.user_id) : group.members.map((m) => m.id)),
   );
   const [exactAmounts, setExactAmounts] = useState<Record<string, string>>(
     Object.fromEntries(
-      (expense?.splits ?? []).map((s) => [
-        s.user_id,
-        trimAmount(s.owed_amount, expense?.currency ?? "PLN"),
-      ]),
+      copiedSplits.map((s) => [s.user_id, trimAmount(s.owed_amount, source?.currency ?? "PLN")]),
     ),
   );
   const [percentages, setPercentages] = useState<Record<string, string>>(() =>
@@ -298,7 +331,7 @@ export default function ExpenseFormModal({
 
   return (
     <Modal
-      title={expense ? t("editExpense") : t("addExpense")}
+      title={expense ? t("editExpense") : repeating ? t("repeatExpense") : t("addExpense")}
       onClose={onClose}
       dismissOnBackdrop={false}
     >
@@ -490,6 +523,10 @@ export default function ExpenseFormModal({
           </div>
         )}
 
+        {repeatLostSomeone && (
+          <p className="text-sm text-amber-700 dark:text-amber-400">{t("repeatMembersLeft")}</p>
+        )}
+
         {save.error && (
           <p className="text-sm text-red-600 dark:text-red-400">{(save.error as Error).message}</p>
         )}
@@ -514,6 +551,19 @@ export default function ExpenseFormModal({
           <p className="text-center text-xs text-slate-500 dark:text-slate-400">
             {t("editedBy", { name: nameOf(expense.updated_by) })}
           </p>
+        )}
+
+        {/* Repeat sits above delete and is drawn as the quiet option: it opens
+            a new form rather than writing anything, so a stray tap costs
+            nothing, but it still must not look like the primary action. */}
+        {expense && onRepeat && (
+          <button
+            type="button"
+            onClick={onRepeat}
+            className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 py-2 text-sm font-medium text-slate-700 hover:border-teal-400 hover:text-teal-700 dark:border-slate-600 dark:text-slate-200 dark:hover:border-teal-500 dark:hover:text-teal-300"
+          >
+            <Repeat2 className="h-4 w-4" /> {t("repeatWithToday")}
+          </button>
         )}
 
         {expense && onDelete && (

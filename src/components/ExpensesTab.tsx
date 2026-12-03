@@ -40,6 +40,9 @@ export default function ExpensesTab({ group }: { group: GroupDetail }) {
   const [month, setMonth] = useState<string | null>(null);
   const [editing, setEditing] = useState<Expense | null>(null);
   const [adding, setAdding] = useState(false);
+  // The expense a "Repeat" was started from; the create form opens filled
+  // with it and dated today.
+  const [repeating, setRepeating] = useState<Expense | null>(null);
   const [categoryError, setCategoryError] = useState<Error | null>(null);
   const [deleting, setDeleting] = useState<Expense | null>(null);
   const [summarizing, setSummarizing] = useState(false);
@@ -290,23 +293,43 @@ export default function ExpensesTab({ group }: { group: GroupDetail }) {
         </div>
       )}
 
-      {(adding || editing) && (
+      {(adding || editing || repeating) && (
         <ExpenseFormModal
+          // Edit -> repeat swaps the props in a single render; without a new
+          // key the form would keep the edited row's state (and its
+          // idempotency key) instead of starting fresh.
+          key={editing ? `edit-${editing.id}` : repeating ? `repeat-${repeating.id}` : "new"}
           group={group}
           expense={editing}
+          template={repeating}
           onClose={() => {
             setAdding(false);
             setEditing(null);
+            setRepeating(null);
           }}
-          onSaved={() => {
+          onSaved={(saved) => {
+            // Repeating usually starts from an older month picked in the
+            // filter; follow the new row there so it does not seem to vanish.
+            if (repeating && month !== null && saved.expense_date.slice(0, 7) !== month) {
+              changeMonth(saved.expense_date.slice(0, 7));
+            }
             setAdding(false);
             setEditing(null);
+            setRepeating(null);
             invalidate();
           }}
           onDelete={
             editing
               ? () => {
                   setDeleting(editing);
+                  setEditing(null);
+                }
+              : undefined
+          }
+          onRepeat={
+            editing
+              ? () => {
+                  setRepeating(editing);
                   setEditing(null);
                 }
               : undefined
