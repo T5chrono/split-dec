@@ -36,7 +36,7 @@
 # On a machine whose antivirus intercepts HTTPS (Norton, here), uv rejects the
 # substituted certificate — add --native-tls to read the OS trust store. Same
 # root cause as api/_src/dev_loop.py.
-fastapi>=0.115.14
+fastapi>=0.170.2
 sqlalchemy[asyncio]>=2.0.41
 asyncpg>=0.30.0
 pydantic>=2.14.2
