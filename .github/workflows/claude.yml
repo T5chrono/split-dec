@@ -59,7 +59,7 @@ jobs:
           # .git/config while third-party code runs in this container.
           persist-credentials: false
       - name: Run Claude Code
-        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # The same allow-list claude-code-review.yml carries, plus the two
