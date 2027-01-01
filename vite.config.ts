@@ -159,7 +159,10 @@ export default defineConfig({
               // Nothing that was uploaded may also be deployed. Without this
               // the maps sit in dist/ and Vercel serves them as static files,
               // which is the same disclosure as shipping unminified source.
-              filesToDeleteAfterUpload: ["dist/**/*.map"],
+              // It has to be an explicit `true`: unset, the plugin removes only
+              // maps it switched on itself, and `build.sourcemap` above is ours.
+              // It applies when the upload fails, too.
+              delete: true,
             },
           }),
         ]

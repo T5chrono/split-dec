@@ -643,16 +643,18 @@ went 20.8 → 49.9 kB gzip on v10, and v11 added another 6.4 kB) and is
 deliberately **not** in the vendor allow-list. **Its `dataCollection` is spelled
 out field by field**: v11 removed `sendDefaultPii`, and the defaults it falls
 back to without that object include `userInfo: true`, which is what lets Sentry
-record the visitor's IP.
+record the visitor's IP. The object is held to `ExhaustiveDataCollection`, so a
+field a later SDK adds fails `npm run build` instead of quietly defaulting to on.
 Source maps are generated only when `SENTRY_AUTH_TOKEN` is set, emitted
-`hidden`, and deleted from `dist/` after upload — a served `.map` is the whole
+`hidden`, and kept out of `dist/` by `sourcemaps.delete: true` whether or not the
+upload succeeds — a served `.map` is the whole
 bundle, readable, on the origin holding the Supabase session. Two non-obvious
 things guard that, both found by building with a deliberately invalid token:
 
 - **The service worker's map is suppressed separately** (`workbox.sourcemap:
   false`). vite-plugin-pwa writes `sw.js` in `closeBundle`, *after* the Sentry
-  plugin's `writeBundle` has swept `dist/` for `*.map`, so `sw.js.map` and
-  `workbox-*.js.map` outlived the sweep and shipped. Not emitting them beats
+  plugin has finished with the bundle's maps, so `sw.js.map` and
+  `workbox-*.js.map` outlived its cleanup and shipped. Not emitting them beats
   deleting them later and trusting the hook order never changes.
 - **An upload failure must not fail the build.** The plugin throws by default
   ("stopping the bundling process", per its README), which would let an expired
