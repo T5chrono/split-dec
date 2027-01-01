@@ -36,7 +36,7 @@
  */
 
 import * as Sentry from "@sentry/react";
-import type { Breadcrumb, ErrorEvent } from "@sentry/react";
+import type { Breadcrumb, ErrorEvent, ExhaustiveDataCollection } from "@sentry/react";
 import { APP_ORIGIN } from "./canonicalHost";
 
 /** Canonical UUID, the shape of every identifier this app puts in a URL. */
@@ -223,7 +223,9 @@ export function initMonitoring(): void {
     // that flag's old "off" mapping — but the fallback is marked for removal,
     // and the defaults it would hand over to include `userInfo: true`, which is
     // what tells Sentry to record the visitor's IP (`infer_ip: "auto"`).
-    // A field left unset here is one a minor release can turn on.
+    // A field left unset here is one a minor release can turn on, so the object
+    // is checked against `ExhaustiveDataCollection`: a field the SDK adds fails
+    // `npm run build` until somebody decides on it.
     dataCollection: {
       userInfo: false,
       cookies: false,
@@ -235,9 +237,12 @@ export function initMonitoring(): void {
       urlQueryParams: false,
       graphQL: { document: false, variables: false },
       genAI: { inputs: false, outputs: false },
+      mcp: { inputs: false, outputs: false },
       databaseQueryData: false,
+      queues: false,
       stackFrameVariables: false,
-    },
+      frameContextLines: 0,
+    } satisfies ExhaustiveDataCollection,
     // Errors only. `tracesSampleRate` is deliberately unset: Vercel Speed
     // Insights already measures this app's performance, and a second
     // performance processor would be another disclosure for data we have.

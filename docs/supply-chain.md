@@ -380,7 +380,7 @@ actually used", 2026-10-29.
 passing user options through `deepMerge`, or anything in the runtime bundle
 starts depending on it.
 
-### `glob` / `minimatch` in `workbox-build` (GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c, GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4)
+### `glob` / `minimatch` in the build tools (GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c, GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4, GHSA-ph72-6qx5-m2gq, GHSA-w4g8-mp59-hhc3)
 
 **Risk.** `glob` 11.1.0 and its `minimatch` 10.2.6 carry four moderate
 advisories: pattern-expansion denial of service, an `AbortSignal` timeout that
@@ -401,8 +401,17 @@ The same pass (2026-12-03) cleared the critical `cross-spawn` and the moderate
 closed on their own; Dependabot alerts #70 and #73 (`minimatch`) were dismissed
 as "vulnerable code not actually used", 2026-12-03.
 
-**Revisit when.** `workbox-build` moves to `glob` ≥ 13.0.8, or a `high`
-advisory lands on this path.
+**Added 2027-01-01.** Two more `glob` advisories, one moderate
+(GHSA-ph72-6qx5-m2gq, the `includeChildMatches: false` option) and one low
+(GHSA-w4g8-mp59-hhc3, a custom `childrenIgnored()`), both fixed only in `glob`
+15. They reach `workbox-build`'s 11.1.0 and also the 14.0.9 under
+`@sentry/vite-plugin`, whose latest release still asks for `glob@^14`. Accepted
+on the same grounds: build time only, our own patterns over `dist/`, and neither
+package passes `includeChildMatches` at all. The same pass cleared the five open
+alerts on Sentry's copy of `glob`/`minimatch` and the moderate `semver` ReDoS.
+
+**Revisit when.** `workbox-build` and `@sentry/bundler-plugins` move to `glob` ≥
+15.0.14, or a `high` advisory lands on this path.
 
 ### No breached-password screening
 
